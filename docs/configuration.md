@@ -113,7 +113,7 @@ Optional environment variables for high-throughput deployments. Defaults work we
 | `FP_PUBSUB_CHANNEL_CAPACITY`  | `10000`  | Internal buffer for Redis PubSub messages from Celery brokers. Increase if you see "PubSub receiver lagged" warnings at high event rates (1000+ events/sec) |
 | `FP_FLUSH_INTERVAL_SECS`     | `1`      | How often the consumer flushes batched events to ClickHouse                 |
 | `FP_DRAIN_INTERVAL_SECS`     | `30`     | How often the consumer drains list-based Celery queues                      |
-| `FP_DRAIN_MAX_MESSAGES`       | `500`    | Maximum messages to drain from list queues per cycle                        |
+| `FP_DRAIN_MAX_MESSAGES`       | `0`      | Maximum messages to remove from list-based event queues per cycle. `0` turns the drain off |
 | `FP_STATS_INTERVAL_SECS`     | `30`     | How often consumer throughput stats are logged                              |
 | `FP_TASK_BATCH_SIZE`          | `100`    | Task event batch threshold before early flush                               |
 | `FP_WORKER_BATCH_SIZE`        | `20`     | Worker event batch threshold before early flush                             |
