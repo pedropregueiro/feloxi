@@ -44,5 +44,8 @@ reqwest = { workspace = true }
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { workspace = true }
 
+[dev-dependencies]
+fred = { workspace = true, features = ["mocks"] }
+
 [lints]
 workspace = true

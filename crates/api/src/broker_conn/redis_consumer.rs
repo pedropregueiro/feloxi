@@ -8,6 +8,10 @@ use super::kombu;
 use super::pipeline;
 use crate::state::AppState;
 
+/// Draining removes messages from the broker, so it's opt-in. Events normally
+/// arrive over pub/sub and don't need it.
+const DEFAULT_DRAIN_MAX_MESSAGES: usize = 0;
+
 pub async fn run_redis_consumer(
     state: AppState,
     tenant_id: Uuid,
@@ -138,7 +142,8 @@ pub async fn run_redis_consumer(
     let mut message_rx = subscriber.message_rx();
     let flush_secs = env_or("FP_FLUSH_INTERVAL_SECS", 1u64);
     let drain_secs = env_or("FP_DRAIN_INTERVAL_SECS", 30u64);
-    let drain_max: usize = env_or("FP_DRAIN_MAX_MESSAGES", 500usize);
+    let drain_max: usize = env_or("FP_DRAIN_MAX_MESSAGES", DEFAULT_DRAIN_MAX_MESSAGES);
+    tracing::info!(%config_id, enabled = drain_max > 0, drain_max, "List queue drain");
     let stats_secs = env_or("FP_STATS_INTERVAL_SECS", 30u64);
     let task_batch_cap: usize = env_or("FP_TASK_BATCH_SIZE", 100usize);
     let worker_batch_cap: usize = env_or("FP_WORKER_BATCH_SIZE", 20usize);
@@ -406,6 +411,10 @@ async fn drain_list_queues(
     worker_batch: &mut Vec<common::RawWorkerEvent>,
     max_drain: usize,
 ) {
+    if max_drain == 0 {
+        return;
+    }
+
     let queues = discover_celery_queues(client, broker).await;
     if queues.is_empty() {
         return;
@@ -479,4 +488,40 @@ pub async fn test_redis_connection(url: &str) -> Result<(), String> {
     let _ = tokio::time::timeout(Duration::from_secs(1), client.quit()).await;
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use fred::mocks::{Buffer, Mocks};
+
+    use super::*;
+
+    /// Runs one drain cycle and returns the names of the commands sent to the broker.
+    async fn commands_sent_by_drain(max_drain: usize) -> Vec<String> {
+        let buffer = Arc::new(Buffer::new());
+        let mocks: Arc<dyn Mocks> = buffer.clone();
+        let client = Builder::from_config(Config { mocks: Some(mocks), ..Default::default() })
+            .build_pool(1)
+            .unwrap();
+        client.init().await.unwrap();
+        buffer.clear();
+
+        let broker = RedisBrokerUrl::parse("redis://localhost:6379/0");
+        drain_list_queues(&client, &broker, &mut Vec::new(), &mut Vec::new(), max_drain).await;
+
+        buffer.take().iter().map(|c| c.cmd.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn drain_sends_nothing_to_the_broker_by_default() {
+        let sent = commands_sent_by_drain(DEFAULT_DRAIN_MAX_MESSAGES).await;
+        assert!(sent.is_empty(), "sent {sent:?}");
+    }
+
+    #[tokio::test]
+    async fn drain_reads_the_broker_when_enabled() {
+        assert!(!commands_sent_by_drain(1).await.is_empty());
+    }
 }

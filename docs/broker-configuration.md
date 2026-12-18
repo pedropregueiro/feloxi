@@ -95,8 +95,8 @@ when you see specific symptoms.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `FP_STATS_INTERVAL_SECS` | `30` | How often queue depth snapshots are written to Redis. Lower values give fresher queue depth readings in the UI. |
-| `FP_DRAIN_INTERVAL_SECS` | `30` | How often the consumer drains list-based Celery queues for depth counting. |
-| `FP_DRAIN_MAX_MESSAGES` | `500` | Maximum messages to inspect per drain cycle. Higher values are more accurate for deep queues but take longer. |
+| `FP_DRAIN_INTERVAL_SECS` | `30` | How often the consumer drains list-based event queues, when `FP_DRAIN_MAX_MESSAGES` is above 0. |
+| `FP_DRAIN_MAX_MESSAGES` | `0` | Maximum messages to remove (`RPOP`) per drain cycle from lists bound to `celeryev`. `0` turns the drain off; only needed if your events land in lists instead of pub/sub. |
 
 ### Database pools
 

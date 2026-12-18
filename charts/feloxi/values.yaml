@@ -144,7 +144,7 @@ api:
     # -- Dead-letter drain interval in seconds
     drainIntervalSecs: "30"
     # -- Max messages per drain cycle
-    drainMaxMessages: "500"
+    drainMaxMessages: "0"
     # -- Task event batch size
     taskBatchSize: "200"
     # -- Worker event batch size

@@ -85,7 +85,7 @@ spec:
             - name: FP_DRAIN_INTERVAL_SECS
               value: "30"
             - name: FP_DRAIN_MAX_MESSAGES
-              value: "500"
+              value: "0"
             - name: FP_TASK_BATCH_SIZE
               value: "200"
             - name: FP_WORKER_BATCH_SIZE

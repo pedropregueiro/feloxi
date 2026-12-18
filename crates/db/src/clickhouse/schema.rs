@@ -1,4 +1,12 @@
-use clickhouse::Client;
+use std::time::Duration;
+
+use clickhouse::{error::Error, Client};
+use tokio::time::Instant;
+
+/// How long startup waits for ClickHouse to accept connections.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_BACKOFF: Duration = Duration::from_secs(10);
 
 const TABLE_STATEMENTS: &[(&str, &str)] = &[
     (
@@ -141,9 +149,7 @@ pub async fn run_schema_init(
     if let Some(p) = password {
         bootstrap = bootstrap.with_password(p);
     }
-    bootstrap
-        .query("CREATE DATABASE IF NOT EXISTS feloxi")
-        .execute()
+    create_database(&bootstrap, STARTUP_TIMEOUT)
         .await
         .map_err(|e| format!("ClickHouse schema init failed on database: {e}"))?;
 
@@ -163,6 +169,41 @@ pub async fn run_schema_init(
     }
 
     Ok(())
+}
+
+/// Creates the database, retrying while ClickHouse is unreachable. Not every
+/// platform can start the API after ClickHouse is ready.
+async fn create_database(client: &Client, timeout: Duration) -> Result<(), Error> {
+    let deadline = Instant::now() + timeout;
+    let mut backoff = Duration::from_secs(1);
+    let mut attempt = 1u32;
+
+    loop {
+        let query = client.query("CREATE DATABASE IF NOT EXISTS feloxi").execute();
+        let error = match tokio::time::timeout(ATTEMPT_TIMEOUT, query).await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(e)) => e,
+            Err(_) => Error::TimedOut,
+        };
+        if !is_unreachable(&error) || Instant::now() + backoff >= deadline {
+            return Err(error);
+        }
+
+        tracing::warn!(
+            attempt,
+            error = %error,
+            retry_in_secs = backoff.as_secs(),
+            "ClickHouse not reachable yet, retrying"
+        );
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(MAX_BACKOFF);
+        attempt += 1;
+    }
+}
+
+/// Errors ClickHouse itself returns (bad SQL, wrong password) won't fix themselves.
+fn is_unreachable(error: &Error) -> bool {
+    matches!(error, Error::Network(_) | Error::TimedOut)
 }
 
 /// Apply 3-day TTLs to ClickHouse system log tables.
@@ -188,5 +229,67 @@ async fn cap_system_log_tables(client: &Client) {
                 "Could not set TTL on system log table (non-fatal)"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    async fn unused_addr() -> SocketAddr {
+        TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap()
+    }
+
+    /// Answers a single request, then stops listening.
+    async fn respond_once(addr: SocketAddr, response: &'static str) {
+        let listener = TcpListener::bind(addr).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        drop(listener);
+        let _ = socket.read(&mut [0u8; 4096]).await.unwrap();
+        socket.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    fn client(addr: SocketAddr) -> Client {
+        Client::default().with_url(format!("http://{addr}"))
+    }
+
+    #[tokio::test]
+    async fn waits_for_clickhouse_to_start() {
+        let addr = unused_addr().await;
+        let server = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            respond_once(addr, "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+        });
+
+        create_database(&client(addr), Duration::from_secs(10)).await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn gives_up_after_the_timeout() {
+        let addr = unused_addr().await;
+        let error = create_database(&client(addr), Duration::from_millis(1500)).await.unwrap_err();
+        assert!(is_unreachable(&error), "{error}");
+    }
+
+    #[tokio::test]
+    async fn does_not_retry_errors_from_clickhouse() {
+        let addr = unused_addr().await;
+        let server = tokio::spawn(respond_once(
+            addr,
+            "HTTP/1.1 403 Forbidden\r\ncontent-length: 11\r\n\r\nAuth failed",
+        ));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let started = Instant::now();
+        let error = create_database(&client(addr), Duration::from_secs(10)).await.unwrap_err();
+        assert!(matches!(error, Error::BadResponse(_)), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        server.await.unwrap();
     }
 }
